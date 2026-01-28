@@ -3,6 +3,7 @@
 # 盲区预测
 # 卡尔曼滤波
 # config
+import rospy
 import datetime
 import threading
 import time
@@ -25,6 +26,10 @@ from detect_function import YOLOv5Detector
 from RM_serial_py.ser_api import build_send_packet, receive_packet, Radar_decision, \
     build_data_decision, build_data_radar_all
 import yaml
+import rospy
+from sensor_msgs.msg import Image
+from cv_bridge import CvBridge, CvBridgeError
+
 with open("config.yaml", "r", encoding="utf-8") as f:  # 指定 UTF-8 编码
     config = yaml.safe_load(f)
 
@@ -63,6 +68,20 @@ else:
 mask_image = cv2.imread(config['paths']['map_images']['mask'])
 map_backup = cv2.imread(config['paths']['map_images']['backup'])
 
+# if map_backup is not None:
+#     map_backup = cv2.resize(map_backup, (1730, 890))
+#     print(f"[INIT] 地图已强制缩放为: {map_backup.shape[1]}x{map_backup.shape[0]}")
+# else:
+#     print("[ERROR] 无法读取地图图片，请检查路径！")
+
+# 把 mask 也缩放一下
+if mask_image is not None:
+    mask_image = cv2.resize(mask_image, (1730, 890))
+    # 更新宽高变量，确保后续逻辑一致
+    height, width = mask_image.shape[:2] 
+    height -= 1
+    width -= 1
+# =========================================================
 # 导入战场每个高度的不同仿射变化矩阵
 M_ground = loaded_arrays[0]  # 地面层、公路层
 M_height_r = loaded_arrays[1]  # 中央高地
@@ -106,18 +125,26 @@ guess_list = {
 guess_value = {
     "B1": 0,
     "B2": 0,
+    "B3": 0,
+    "B4": 0,
     "B7": 0,
     "R1": 0,
     "R2": 0,
+    "R3": 0,
+    "R4": 0,
     "R7": 0
 }
 # 当前标记进度（用于判断是否预测正确正确）
 guess_value_now = {
     "B1": 0,
     "B2": 0,
+    "B3": 0,
+    "B4": 0,
     "B7": 0,
     "R1": 0,
     "R2": 0,
+    "R3": 0,
+    "R4": 0,
     "R7": 0
 }
 
@@ -456,6 +483,7 @@ def hik_camera_get():
 
 def video_capture_get():
     global camera_image
+    video_path = config['paths']['test_img']
     cam = cv2.VideoCapture(0)
     while True:
         ret, img = cam.read()
@@ -463,6 +491,23 @@ def video_capture_get():
             camera_image = img
             time.sleep(0.016)  # 60fps
 
+def test_file_get():
+    global camera_image
+    video_path = config['paths']['test_img']
+    cap = cv2.VideoCapture(video_path)
+
+    fps =  cap.get(cv2.CAP_PROP_FPS)
+    if fps == 0: fps=30
+    wait_time = 1 / fps
+
+    while True:
+        ret, frame = cap.read()
+        if ret:
+            camera_image = frame
+            time.sleep(wait_time)
+        else:
+            print("视频读取完毕，重新开始")
+            cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
 
 # 串口发送线程
 def ser_send():
@@ -477,9 +522,14 @@ def ser_send():
     guess_time = {
         'B1': 0,
         'B2': 0,
+        'B3': 0,
+        'B4': 0,
         'B7': 0,
+
         'R1': 0,
         'R2': 0,
+        'R3': 0,
+        'R4': 0,
         'R7': 0,
     }
     # 预测点索引
@@ -496,10 +546,10 @@ def ser_send():
     def send_point_B(send_name, all_filter_data):
         # front_time = time.time()
         # 转换为地图坐标系
-        filtered_xyz = (2800 - all_filter_data[send_name][1], all_filter_data[send_name][0])
+        filtered_xyz = (1730 - all_filter_data[send_name][1], all_filter_data[send_name][0])
         # 转换为裁判系统单位M
         ser_x = int(filtered_xyz[0]) * 10 / 10
-        ser_y = int(1500 - filtered_xyz[1]) * 10 / 10
+        ser_y = int(890 - filtered_xyz[1]) * 10 / 10
         # 打包坐标数据包
         # data = build_data_radar(mapping_table.get(send_name), ser_x, ser_y)
         # packet, seq_s = build_send_packet(data, seq_s, [0x03, 0x05])
@@ -515,10 +565,10 @@ def ser_send():
     def send_point_R(send_name, all_filter_data):
         # front_time = time.time()
         # 转换为地图坐标系
-        filtered_xyz = (all_filter_data[send_name][1], 1500 - all_filter_data[send_name][0])
+        filtered_xyz = (all_filter_data[send_name][1], 890 - all_filter_data[send_name][0])
         # 转换为裁判系统单位M
         ser_x = int(filtered_xyz[0]) * 10 / 10
-        ser_y = int(1500 - filtered_xyz[1]) * 10 / 10
+        ser_y = int(890 - filtered_xyz[1]) * 10 / 10
         # 打包坐标数据包
         # data = build_data_radar(mapping_table.get(send_name), ser_x, ser_y)
         # packet, seq_s = build_send_packet(data, seq_s, [0x03, 0x05])
@@ -678,15 +728,21 @@ def ser_send():
                 if state == 'R':
                     guess_value['B1'] = guess_value_now.get('B1')
                     guess_value['B2'] = guess_value_now.get('B2')
+ 
+ 
+                    guess_value['B3'] = guess_value_now.get('B3')
+                    guess_value['B4'] = guess_value_now.get('B4')
                     guess_value['B7'] = guess_value_now.get('B7')
                 else:
                     guess_value['R1'] = guess_value_now.get('R1')
                     guess_value['R2'] = guess_value_now.get('R2')
+                    guess_value['R3'] = guess_value_now.get('R3')
+                    guess_value['R4'] = guess_value_now.get('R4')
                     guess_value['R7'] = guess_value_now.get('R7')
 
             # 判断飞镖的目标是否切换，切换则尝试发动双倍易伤
-            if target != target_last:
-                target_last = target
+            # if target != target_last:
+                # target_last = target
                 # 有双倍易伤机会，并且当前没有在双倍易伤
                 if double_vulnerability_chance > 0 and opponent_double_vulnerability == 0:
                     time_e = time.time()
@@ -755,15 +811,20 @@ def ser_receive():
                 # 更新裁判系统数据，标记进度、易伤、飞镖目标
                 if progress_result is not None:
                     received_cmd_id1, received_data1, received_seq1 = progress_result
+
                     # vulnerability = received_data1[0]
                     vulnerability = [((received_data1[0] >> i) & 0x01) * 120 for i in range(5)]
                     if state == 'R':
                         guess_value_now['B1'] = vulnerability[0]
                         guess_value_now['B2'] = vulnerability[1]
+                        guess_value_now['B3'] = vulnerability[2]
+                        guess_value_now['B4'] = vulnerability[3]
                         guess_value_now['B7'] = vulnerability[4]
                     else:
                         guess_value_now['R1'] = vulnerability[0]
                         guess_value_now['R2'] = vulnerability[1]
+                        guess_value_now['R3'] = vulnerability[2]
+                        guess_value_now['R4'] = vulnerability[3]
                         guess_value_now['R7'] = vulnerability[4]
                 if vulnerability_result is not None:
                     received_cmd_id2, received_data2, received_seq2 = vulnerability_result
@@ -815,7 +876,9 @@ else:
 camera_image = None
 
 if camera_mode == 'test':
-    camera_image = cv2.imread(config['paths']['test_img'])
+    # camera_image = cv2.imread(config['paths']['test_img'])
+    thread_camera = threading.Thread(target=test_file_get, daemon=True)
+    thread_camera.start()
 elif camera_mode == 'hik':
     # 海康相机图像获取线程
     thread_camera = threading.Thread(target=hik_camera_get, daemon=True)
@@ -825,24 +888,33 @@ elif camera_mode == 'video':
     thread_camera = threading.Thread(target=video_capture_get, daemon=True)
     thread_camera.start()
 
-while camera_image is None:
+while camera_image is None and camera_mode != 'ros':
     print("等待图像。。。")
     time.sleep(0.5)
 
-# 获取相机图像的画幅，限制点不超限
-img0 = camera_image.copy()
-img_y = img0.shape[0]
-img_x = img0.shape[1]
-print(img0.shape)
+bridge = CvBridge()
+img0 = None
+img_y = 0
+img_x = 0
 
-while True:
-    # 刷新裁判系统信息UI图像
-    information_ui_show = information_ui.copy()
+# ROS图像回调函数
+def ros_image_callback(image_msg):
+    global img0, img_y, img_x, map, information_ui_show
+    try:
+        cv_image = bridge.imgmsg_to_cv2(image_msg, "bgr8")
+    except CvBridgeError as e:
+        print(e)
+        return
+
+    img0 = cv_image.copy()
+    img_y, img_x = img0.shape[:2]
     map = map_backup.copy()
-    det_time = 0
-    img0 = camera_image.copy()
+    print(img0.shape)  # 打印一次形状
+
     ts = time.time()
-    # 第一层神经网络识别
+    det_time = 0
+
+    # 第一层神经网络识别 (车辆检测)
     result0 = detector.predict(img0)
     det_time += 1
     for detection in result0:
@@ -852,7 +924,7 @@ while True:
             left, top, w, h = int(left), int(top), int(w), int(h)
             # 存储第一次检测结果和区域
             # ROI出机器人区域
-            cropped = camera_image[top:top + h, left:left + w]
+            cropped = img0[top:top + h, left:left + w]
             cropped_img = np.ascontiguousarray(cropped)
             # 第二层神经网络识别
             result_n = detector_next.predict(cropped_img)
@@ -877,12 +949,17 @@ while True:
                         # 低到高依次仿射变化
                         # 先套用地面层仿射变化矩阵
                         mapped_point = cv2.perspectiveTransform(camera_point.reshape(1, 1, 2), M_ground)
+                        
+                        x_debug = int(mapped_point[0][0][0])
+                        y_debug = int(mapped_point[0][0][1])
+                        print(f"[DEBUG] 原始计算坐标： （{x_debug}, {y_debug}| 地图尺寸: {width}x{height}）")
                         # 限制转换后的点在地图范围内
                         x_c = max(int(mapped_point[0][0][0]), 0)
                         y_c = max(int(mapped_point[0][0][1]), 0)
                         x_c = min(x_c, width)
                         y_c = min(y_c, height)
                         color = mask_image[y_c, x_c]  # 通过掩码图像，获取地面层的颜色：黑（0，0，0）
+                        print(f"[DEBUG] 掩码颜色: {color}")
                         if color[0] == color[1] == color[2] == 0:
                             X_M = x_c
                             Y_M = y_c
@@ -907,7 +984,11 @@ while True:
                         else:
                             # 卡尔曼滤波直接更新
                             filter.add_data(cls, X_M, Y_M)
+    debug_data = filter.get_all_data()
+    
 
+    # 原有的显示代码
+    cv2.imshow('map', cv2.resize(map, tuple(config['ui']['map_display_size'])))
     # 获取所有识别到的机器人坐标
     all_filter_data = filter.get_all_data()
     if not ser1:  # 检查串口是否可用
@@ -921,20 +1002,23 @@ while True:
                     else:
                         color_m = (255, 0, 0)
                     if state == 'R':
-                        filtered_xyz = (2800 - xyxy[1], xyxy[0])  # 缩放坐标到地图图像
+                        OFFSET_X = 1000   # 举例：把点往右搬
+                        OFFSET_Y = -420  # 举例：把点往上搬
+                        filtered_xyz = (xyxy[1]+OFFSET_X, 890-xyxy[0]+OFFSET_Y)  # 缩放坐标到地图图像
                     else:
-                        filtered_xyz = (xyxy[1], 1500 - xyxy[0])  # 缩放坐标到地图图像
+                        filtered_xyz = (xyxy[1]+OFFSET_X, 890 - xyxy[0]+OFFSET_Y)  # 缩放坐标到地图图像
                     # 只绘制敌方阵营的机器人（这里不会绘制盲区预测的机器人）
-                    if name[0] != state:
-                        cv2.circle(map, (int(filtered_xyz[0]), int(filtered_xyz[1])), 15, color_m, -1)  # 绘制圆
-                        cv2.putText(map, str(name),
-                                    (int(filtered_xyz[0]) - 5, int(filtered_xyz[1]) + 5),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 2.5, (255, 255, 255), 5)
-                        ser_x = int(filtered_xyz[0]) * 10 / 10
-                        ser_y = int(1500 - filtered_xyz[1]) * 10 / 10
-                        cv2.putText(map, "(" + str(ser_x) + "," + str(ser_y) + ")",
-                                    (int(filtered_xyz[0]) - 100, int(filtered_xyz[1]) + 60),
-                                    cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 4)
+                    # if name[0] != state:
+                    print(f"[DEBUG] 最终画图坐标: {filtered_xyz}")
+                    cv2.circle(map, (int(filtered_xyz[0]), int(filtered_xyz[1])), 15, color_m, -1)  # 绘制圆
+                    cv2.putText(map, str(name),
+                                (int(filtered_xyz[0]) - 5, int(filtered_xyz[1]) + 5),
+                                cv2.FONT_HERSHEY_SIMPLEX, 2.5, (255, 255, 255), 5)
+                    ser_x = int(filtered_xyz[0]) * 10 / 10
+                    ser_y = int(890 - filtered_xyz[1]) * 10 / 10
+                    cv2.putText(map, "(" + str(ser_x) + "," + str(ser_y) + ")",
+                                (int(filtered_xyz[0]) - 100, int(filtered_xyz[1]) + 60),
+                                cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 255, 255), 4)
     else:
         for name in send_map:
             if name[0] != state:  # 敌方阵营
@@ -943,7 +1027,7 @@ while True:
                     continue  # 跳过无效坐标
                 # 转换为地图坐标系
                 x_map = x
-                y_map = 1500 - y
+                y_map = 890 - y
                 # 设置颜色
                 color_m = (0, 0, 255) if name[0] == 'R' else (255, 0, 0)
                 # 绘制圆点
@@ -979,3 +1063,29 @@ while True:
         cv2.imwrite(img_name1, map_show)
         cv2.imwrite(img_name2, img0)
     key = cv2.waitKey(1)
+
+if __name__ == '__main__':
+    if camera_mode == 'ros':
+       rospy.init_node('radar_positioning_node', anonymous=True)
+ 
+       rospy.Subscriber("/hk_stitched_image", Image, ros_image_callback)
+
+       rospy.spin()
+    else :
+        bridge = CvBridge()
+
+        while True:
+            if camera_image is not None:
+                img0 = camera_image.copy() # 拿到当前帧
+                img_y, img_x = img0.shape[:2]
+                map = map_backup.copy()
+                cv2.imshow('Test Mode Preview', img0)
+                if cv2.waitKey(1) & 0xFF == ord('q'):
+                    break
+
+            else:
+                print("等待视频加载...")
+                time.sleep(0.5)
+
+
+            time.sleep(0.01)
